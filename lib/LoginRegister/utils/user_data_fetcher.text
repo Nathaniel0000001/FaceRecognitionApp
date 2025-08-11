@@ -1,0 +1,151 @@
+// user_data_fetcher.dart
+
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:intl/intl.dart';
+import 'package:flutter/material.dart';
+
+class UserDataFetcher {
+  final String? userEmail;
+  User? user;
+  List<String> _last7Days = [];
+  Map<String, String> timeInMap = {};
+  Map<String, String> timeOutMap = {};
+  String? userTime;
+  String? userTime2;
+  String? username;
+
+  var _last7Days;
+
+  UserDataFetcher({this.userEmail});
+
+  List<String> get last7Days => _last7Days;
+
+  get _last7Days => null;
+
+   void generateLast7Days() {
+    DateTime now = DateTime.now();
+    for (int i = 0; i < 7; i++) {
+      String date = DateFormat('yyyy-MM-dd').format(now.subtract(Duration(days: i)));
+      _last7Days.add(date);
+    }
+  }
+
+  Future<void> fetchLast7DaysData() async {
+    if (userEmail != null) {
+      for (String date in _last7Days) {
+        // Time In Query
+        QuerySnapshot timeInSnapshot = await FirebaseFirestore.instance
+            .collection('Timein')
+            .where('name', isEqualTo: userEmail)
+            .where('date', isEqualTo: date)
+            .get();
+
+        // Timeout Query
+        QuerySnapshot timeOutSnapshot = await FirebaseFirestore.instance
+            .collection('Timeout')
+            .where('name', isEqualTo: userEmail)
+            .where('date', isEqualTo: date)
+            .get();
+
+        timeInMap[date] = timeInSnapshot.docs.isNotEmpty
+            ? _formatTimestamp(timeInSnapshot.docs.first['time'])
+            : '-';
+        timeOutMap[date] = timeOutSnapshot.docs.isNotEmpty
+            ? _formatTimestamp(timeOutSnapshot.docs.first['time'])
+            : '-';
+      }
+    }
+  }
+
+  Future<void> fetchUserData() async {
+    user = FirebaseAuth.instance.currentUser;
+    if (user != null) {
+      final String userEmail = user?.email ?? '';
+      username = userEmail.split('@').first;
+
+      DateTime todayStart = DateTime.now();
+      DateTime todayEnd = todayStart.add(Duration(days: 1));
+
+      final QuerySnapshot snapshot = await FirebaseFirestore.instance
+          .collection('Timein')
+          .where('name', isEqualTo: userEmail)
+          .get();
+
+      if (snapshot.docs.isNotEmpty) {
+        final data = snapshot.docs.first.data() as Map<String, dynamic>;
+        final timestampStr = data['time'] as String;  // Assuming 'time' is a String
+
+        try {
+          DateTime timestamp = DateTime.parse(timestampStr);
+          if (timestamp.year == todayStart.year &&
+              timestamp.month == todayStart.month &&
+              timestamp.day == todayStart.day) {
+            userTime = _formatTimestamp(timestamp);
+          } else {
+            userTime = 'not yet';
+          }
+        } catch (e) {
+          userTime = 'Invalid timestamp format';
+        }
+      } else {
+        userTime = 'not yet';
+      }
+    }
+  }
+
+  Future<void> fetchUserData2() async {
+    user = FirebaseAuth.instance.currentUser;
+    if (user != null) {
+      final String userEmail = user?.email ?? '';
+      username = userEmail.split('@').first;
+
+      DateTime todayStart = DateTime.now();
+      DateTime todayEnd = todayStart.add(Duration(days: 1));
+
+      final QuerySnapshot snapshot = await FirebaseFirestore.instance
+          .collection('Timeout')
+          .where('name', isEqualTo: userEmail)
+          .get();
+
+      if (snapshot.docs.isNotEmpty) {
+        final data = snapshot.docs.first.data() as Map<String, dynamic>;
+        final timestampStr = data['time'] as String;
+
+        try {
+          DateTime timestamp = DateTime.parse(timestampStr);
+          if (timestamp.year == todayStart.year &&
+              timestamp.month == todayStart.month &&
+              timestamp.day == todayStart.day) {
+            userTime2 = _formatTimestamp(timestamp);
+          } else {
+            userTime2 = 'not yet';
+          }
+        } catch (e) {
+          userTime2 = 'Invalid timestamp format';
+        }
+      } else {
+        userTime2 = 'not yet';
+      }
+    }
+  }
+
+  String _formatTimestamp(dynamic timestamp) {
+    DateTime parsedTime;
+
+    if (timestamp is String) {
+      try {
+        parsedTime = DateTime.parse(timestamp);
+      } catch (e) {
+        return 'Invalid date format';
+      }
+    } else if (timestamp is DateTime) {
+      parsedTime = timestamp;
+    } else {
+      return 'Invalid timestamp';
+    }
+
+    final DateFormat formatter = DateFormat('MMM dd, yyyy, hh:mm a');
+    return formatter.format(parsedTime);
+  }
+}

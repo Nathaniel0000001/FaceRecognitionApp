@@ -1,0 +1,650 @@
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:facetendy/Face_Recognition/ML/Recognition.dart';
+import 'package:facetendy/Face_Recognition/ML/Recognizer.dart';
+import 'package:facetendy/LoginRegister/screens/welcome.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/material.dart';
+import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:image/image.dart' as img;
+
+class RecognitionScreen extends StatefulWidget {
+  const RecognitionScreen({Key? key}) : super(key: key);
+  static String id = 'recognize_face';
+
+  @override
+  State<RecognitionScreen> createState() => _HomePageState();
+}
+
+class _HomePageState extends State<RecognitionScreen> {
+  //TODO declare variables
+  late ImagePicker imagePicker;
+  File? _image;
+
+  //TODO declare detector
+  late FaceDetector faceDetector;
+
+  //TODO declare face recognizer
+  late Recognizer recognizer;
+  @override
+  void initState() {
+    // TODO: implement initState
+    super.initState();
+    imagePicker = ImagePicker();
+
+    //TODO initialize face detector
+    final options = FaceDetectorOptions();
+    faceDetector = FaceDetector(options: options);
+
+    //TODO initialize face recognizer
+    recognizer = Recognizer();
+  }
+
+  //TODO capture image using camera
+  _imgFromCamera() async {
+    XFile? pickedFile = await imagePicker.pickImage(source: ImageSource.camera);
+    if (pickedFile != null) {
+      setState(() {
+        _image = File(pickedFile.path);
+        doFaceDetection();
+      });
+    }
+  }
+
+  _imgFromCamera2() async {
+    XFile? pickedFile = await imagePicker.pickImage(source: ImageSource.camera);
+    if (pickedFile != null) {
+      setState(() {
+        _image = File(pickedFile.path);
+        doFaceDetection2();
+      });
+    }
+  }
+
+  //TODO choose image using gallery
+  _imgFromGallery() async {
+    XFile? pickedFile =
+        await imagePicker.pickImage(source: ImageSource.gallery);
+    if (pickedFile != null) {
+      setState(() {
+        _image = File(pickedFile.path);
+        doFaceDetection();
+      });
+    }
+  }
+
+  //TODO choose image using gallery
+  _imgFromGallery2() async {
+    XFile? pickedFile =
+        await imagePicker.pickImage(source: ImageSource.gallery);
+    if (pickedFile != null) {
+      setState(() {
+        _image = File(pickedFile.path);
+        doFaceDetection2();
+      });
+    }
+  }
+
+  Future<void> sendNameToFirebase1(
+      String name, List<double> embedding, BuildContext context) async {
+    try {
+      // Get the logged-in user's email from Firebase Authentication
+      String? loggedInEmail = FirebaseAuth.instance.currentUser?.email;
+
+      // Check if the name matches the logged-in email
+      if (name == loggedInEmail) {
+        // Get the current date (formatted to include only year, month, and day)
+        String currentDate =
+            DateTime.now().toIso8601String().substring(0, 10); // 'yyyy-MM-dd'
+
+        // Reference to the "Timeout" collection
+        CollectionReference facesCollection =
+            FirebaseFirestore.instance.collection('Timein');
+
+        // Check if a document with the same name and the same date exists
+        QuerySnapshot existingDocs = await facesCollection
+            .where('name', isEqualTo: name)
+            .where('time', isGreaterThanOrEqualTo: currentDate)
+            .where('time',
+                isLessThan: DateTime.now()
+                    .add(Duration(days: 1))
+                    .toIso8601String()
+                    .substring(0, 10))
+            .get();
+
+        if (existingDocs.docs.isNotEmpty) {
+          // If a document already exists for the same name on the same day, update it
+          String documentId = existingDocs.docs.first.id;
+          await facesCollection.doc(documentId).update({
+            'embeddings': embedding.join(","),
+            'time': DateTime.now().toIso8601String().substring(0, 19),
+          });
+
+          // Show success dialog
+          showDialog(
+            context: context,
+            builder: (BuildContext context) {
+              return AlertDialog(
+                title: const Text('Success'),
+                content: Text('Name $name updated in Firebase for today'),
+                actions: <Widget>[
+                  TextButton(
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                    },
+                    child: const Text('OK'),
+                  ),
+                ],
+              );
+            },
+          );
+        } else {
+          // If no document exists for the same name on the same day, add a new one
+          await facesCollection.add({
+            'name': name,
+            'embeddings': embedding.join(","),
+            'time': DateTime.now().toIso8601String().substring(0, 19),
+          });
+
+          // Show success dialog
+          showDialog(
+            context: context,
+            builder: (BuildContext context) {
+              return AlertDialog(
+                title: const Text('Success'),
+                content: Text('Name $name sent to Firebase for today'),
+                actions: <Widget>[
+                  TextButton(
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                    },
+                    child: const Text('OK'),
+                  ),
+                ],
+              );
+            },
+          );
+        }
+      } else {
+        // If names do not match, show failure dialog
+        showDialog(
+          context: context,
+          builder: (BuildContext context) {
+            return AlertDialog(
+              title: const Text('Error'),
+              content: const Text(
+                  'Name does not match the logged-in email. Data not sent.'),
+              actions: <Widget>[
+                TextButton(
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                  },
+                  child: const Text('OK'),
+                ),
+              ],
+            );
+          },
+        );
+      }
+    } catch (e) {
+      // Show error dialog
+      showDialog(
+        context: context,
+        builder: (BuildContext context) {
+          return AlertDialog(
+            title: const Text('Error'),
+            content: Text('Error sending name to Firebase: $e'),
+            actions: <Widget>[
+              TextButton(
+                onPressed: () {
+                  Navigator.of(context).pop();
+                },
+                child: const Text('OK'),
+              ),
+            ],
+          );
+        },
+      );
+    }
+  }
+
+  //TODO face detection code here
+  List<Face> faces = [];
+  doFaceDetection() async {
+    recognitions.clear();
+    //TODO remove rotation of camera images
+    _image = await removeRotation(_image!);
+
+    image = await _image?.readAsBytes();
+    image = await decodeImageFromList(image);
+
+    //TODO passing input to face detector and getting detected faces
+    InputImage inputImage = InputImage.fromFile(_image!);
+    faces = await faceDetector.processImage(inputImage);
+    for (Face face in faces) {
+      Rect faceRect = face.boundingBox;
+      num left = faceRect.left < 0 ? 0 : faceRect.left;
+      num top = faceRect.top < 0 ? 0 : faceRect.top;
+      num right =
+          faceRect.right > image.width ? image.width - 1 : faceRect.right;
+      num bottom =
+          faceRect.bottom > image.height ? image.height - 1 : faceRect.bottom;
+      num width = right - left;
+      num height = bottom - top;
+
+      //TODO crop face
+      final bytes = _image!
+          .readAsBytesSync(); //await File(cropedFace!.path).readAsBytes();
+      img.Image? faceImg = img.decodeImage(bytes!);
+      img.Image faceImg2 = img.copyCrop(faceImg!,
+          x: left.toInt(),
+          y: top.toInt(),
+          width: width.toInt(),
+          height: height.toInt());
+
+      Recognition recognition = recognizer.recognize(faceImg2, faceRect);
+      recognitions.add(recognition);
+      sendNameToFirebase1(recognition.name, recognition.embeddings, context);
+      //showFaceRegistrationDialogue(Uint8List.fromList(img.encodePng(faceImg2)), recognition);
+    }
+    drawRectangleAroundFaces();
+
+    //TODO call the method to perform face recognition on detected faces
+  }
+
+  Future<void> sendNameToFirebase2(
+      String name, List<double> embedding, BuildContext context) async {
+    try {
+      // Get the logged-in user's email from Firebase Authentication
+      String? loggedInEmail = FirebaseAuth.instance.currentUser?.email;
+
+      // Check if the name matches the logged-in email
+      if (name == loggedInEmail) {
+        // Get the current date (formatted to include only year, month, and day)
+        String currentDate =
+            DateTime.now().toIso8601String().substring(0, 10); // 'yyyy-MM-dd'
+
+        // Reference to the "Timeout" collection
+        CollectionReference facesCollection =
+            FirebaseFirestore.instance.collection('Timeout');
+
+        // Check if a document with the same name and the same date exists
+        QuerySnapshot existingDocs = await facesCollection
+            .where('name', isEqualTo: name)
+            .where('time', isGreaterThanOrEqualTo: currentDate)
+            .where('time',
+                isLessThan: DateTime.now()
+                    .add(Duration(days: 1))
+                    .toIso8601String()
+                    .substring(0, 10))
+            .get();
+
+        if (existingDocs.docs.isNotEmpty) {
+          // If a document already exists for the same name on the same day, update it
+          String documentId = existingDocs.docs.first.id;
+          await facesCollection.doc(documentId).update({
+            'embeddings': embedding.join(","),
+            'time': DateTime.now().toIso8601String().substring(0, 19),
+          });
+
+          // Show success dialog
+          showDialog(
+            context: context,
+            builder: (BuildContext context) {
+              return AlertDialog(
+                title: const Text('Success'),
+                content: Text('Name $name updated in Firebase for today'),
+                actions: <Widget>[
+                  TextButton(
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                    },
+                    child: const Text('OK'),
+                  ),
+                ],
+              );
+            },
+          );
+        } else {
+          // If no document exists for the same name on the same day, add a new one
+          await facesCollection.add({
+            'name': name,
+            'embeddings': embedding.join(","),
+            'time': DateTime.now().toIso8601String().substring(0, 19),
+          });
+
+          // Show success dialog
+          showDialog(
+            context: context,
+            builder: (BuildContext context) {
+              return AlertDialog(
+                title: const Text('Success'),
+                content: Text('Name $name sent to Firebase for today'),
+                actions: <Widget>[
+                  TextButton(
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                    },
+                    child: const Text('OK'),
+                  ),
+                ],
+              );
+            },
+          );
+        }
+      } else {
+        // If names do not match, show failure dialog
+        showDialog(
+          context: context,
+          builder: (BuildContext context) {
+            return AlertDialog(
+              title: const Text('Error'),
+              content: const Text(
+                  'Name does not match the logged-in email. Data not sent.'),
+              actions: <Widget>[
+                TextButton(
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                  },
+                  child: const Text('OK'),
+                ),
+              ],
+            );
+          },
+        );
+      }
+    } catch (e) {
+      // Show error dialog
+      showDialog(
+        context: context,
+        builder: (BuildContext context) {
+          return AlertDialog(
+            title: const Text('Error'),
+            content: Text('Error sending name to Firebase: $e'),
+            actions: <Widget>[
+              TextButton(
+                onPressed: () {
+                  Navigator.of(context).pop();
+                },
+                child: const Text('OK'),
+              ),
+            ],
+          );
+        },
+      );
+    }
+  }
+
+  doFaceDetection2() async {
+    recognitions.clear();
+    //TODO remove rotation of camera images
+    _image = await removeRotation(_image!);
+
+    image = await _image?.readAsBytes();
+    image = await decodeImageFromList(image);
+
+    //TODO passing input to face detector and getting detected faces
+    InputImage inputImage = InputImage.fromFile(_image!);
+    faces = await faceDetector.processImage(inputImage);
+    for (Face face in faces) {
+      Rect faceRect = face.boundingBox;
+      num left = faceRect.left < 0 ? 0 : faceRect.left;
+      num top = faceRect.top < 0 ? 0 : faceRect.top;
+      num right =
+          faceRect.right > image.width ? image.width - 1 : faceRect.right;
+      num bottom =
+          faceRect.bottom > image.height ? image.height - 1 : faceRect.bottom;
+      num width = right - left;
+      num height = bottom - top;
+
+      //TODO crop face
+      final bytes = _image!
+          .readAsBytesSync(); //await File(cropedFace!.path).readAsBytes();
+      img.Image? faceImg = img.decodeImage(bytes!);
+      img.Image faceImg2 = img.copyCrop(faceImg!,
+          x: left.toInt(),
+          y: top.toInt(),
+          width: width.toInt(),
+          height: height.toInt());
+
+      Recognition recognition = recognizer.recognize(faceImg2, faceRect);
+      recognitions.add(recognition);
+      sendNameToFirebase2(recognition.name, recognition.embeddings, context);
+      //showFaceRegistrationDialogue(Uint8List.fromList(img.encodePng(faceImg2)), recognition);
+    }
+    drawRectangleAroundFaces();
+
+    //TODO call the method to perform face recognition on detected faces
+  }
+
+  //TODO remove rotation of camera images
+  removeRotation(File inputImage) async {
+    final img.Image? capturedImage =
+        img.decodeImage(await File(inputImage!.path).readAsBytes());
+    final img.Image orientedImage = img.bakeOrientation(capturedImage!);
+    return await File(_image!.path).writeAsBytes(img.encodeJpg(orientedImage));
+  }
+
+  //TODO Face Registration Dialogue
+  TextEditingController textEditingController = TextEditingController();
+  showFaceRegistrationDialogue(Uint8List cropedFace, Recognition recognition) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text("Face Registration", textAlign: TextAlign.center),
+        alignment: Alignment.center,
+        content: SizedBox(
+          height: 340,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              const SizedBox(
+                height: 20,
+              ),
+              Image.memory(
+                cropedFace,
+                width: 200,
+                height: 200,
+              ),
+              SizedBox(
+                width: 200,
+                child: TextField(
+                    controller: textEditingController,
+                    decoration: const InputDecoration(
+                        fillColor: Colors.white,
+                        filled: true,
+                        hintText: "Enter Name")),
+              ),
+              const SizedBox(
+                height: 10,
+              ),
+              ElevatedButton(
+                  onPressed: () {
+                    textEditingController.text = "";
+                    Navigator.pop(context);
+                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                      content: Text("Face Registered"),
+                    ));
+                  },
+                  style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.blue,
+                      minimumSize: const Size(200, 40)),
+                  child: const Text("Register"))
+            ],
+          ),
+        ),
+        contentPadding: EdgeInsets.zero,
+      ),
+    );
+  }
+
+  //TODO draw rectangles
+  var image;
+  drawRectangleAroundFaces() async {
+    image = await _image?.readAsBytes();
+    image = await decodeImageFromList(image);
+    print("${image.width}   ${image.height}");
+    setState(() {
+      recognitions;
+      image;
+      faces;
+    });
+  }
+
+  List<Recognition> recognitions = [];
+  @override
+  Widget build(BuildContext context) {
+    double screenWidth = MediaQuery.of(context).size.width;
+    double screenHeight = MediaQuery.of(context).size.height;
+
+    return WillPopScope(
+      onWillPop: () async {
+        // Navigate to the Welcome Screen
+        Navigator.pushReplacementNamed(context, WelcomeScreen.id);
+        return false; // Prevent the default back action
+      },
+      child: Scaffold(
+        resizeToAvoidBottomInset: false,
+        body: Column(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            image != null
+                ?
+                // Container(
+                //         margin: const EdgeInsets.only(top: 100),
+                //         width: screenWidth - 50,
+                //         height: screenWidth - 50,
+                //         child: Image.file(_image!),
+                //       )
+                Container(
+                    margin: const EdgeInsets.only(
+                        top: 60, left: 30, right: 30, bottom: 0),
+                    child: FittedBox(
+                      child: SizedBox(
+                        width: image.width.toDouble(),
+                        height: image.width.toDouble(),
+                        child: CustomPaint(
+                          painter: FacePainter(
+                              facesList: recognitions, imageFile: image),
+                        ),
+                      ),
+                    ),
+                  )
+                : Container(
+                    margin: const EdgeInsets.only(top: 100),
+                    child: Image.asset(
+                      "images/logo.png",
+                      width: screenWidth - 100,
+                      height: screenWidth - 100,
+                    ),
+                  ),
+
+            Container(
+              height: 50,
+            ),
+
+            //TODO section which displays buttons for choosing and capturing images
+            Container(
+              margin: const EdgeInsets.only(bottom: 50),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  Column(children: [
+                    Card(
+                      color: Colors.amber,
+                      shape: const RoundedRectangleBorder(
+                          borderRadius: BorderRadius.all(Radius.circular(200))),
+                      child: InkWell(
+                        onTap: () {
+                          _imgFromGallery();
+                        },
+                        child: SizedBox(
+                          width: screenWidth / 2 - 70,
+                          height: screenWidth / 2 - 70,
+                          child: Icon(Icons.login,
+                              color: const Color.fromARGB(255, 0, 0, 0),
+                              size: screenWidth / 7),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    const Text(
+                      "Timein",
+                      style:
+                          TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                    )
+                  ]),
+                  Column(children: [
+                    Card(
+                      color: Colors.amber,
+                      shape: const RoundedRectangleBorder(
+                          borderRadius: BorderRadius.all(Radius.circular(200))),
+                      child: InkWell(
+                        onTap: () {
+                          _imgFromGallery2();
+                        },
+                        child: SizedBox(
+                          width: screenWidth / 2 - 70,
+                          height: screenWidth / 2 - 70,
+                          child: Icon(Icons.time_to_leave,
+                              color: const Color.fromARGB(255, 0, 0, 0),
+                              size: screenWidth / 7),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    const Text(
+                      "Timeout",
+                      style:
+                          TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                    )
+                  ]),
+                ],
+              ),
+            )
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class FacePainter extends CustomPainter {
+  List<Recognition> facesList;
+  dynamic imageFile;
+  FacePainter({required this.facesList, @required this.imageFile});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (imageFile != null) {
+      canvas.drawImage(imageFile, Offset.zero, Paint());
+    }
+
+    Paint p = Paint();
+    p.color = Colors.red;
+    p.style = PaintingStyle.stroke;
+    p.strokeWidth = 3;
+
+    for (Recognition rectangle in facesList) {
+      canvas.drawRect(rectangle.location, p);
+
+      TextSpan span = TextSpan(
+          style: const TextStyle(color: Colors.white, fontSize: 60),
+          text: "${rectangle.name}  ${rectangle.distance.toStringAsFixed(2)}");
+      TextPainter tp = TextPainter(
+          text: span,
+          textAlign: TextAlign.left,
+          textDirection: TextDirection.ltr);
+      tp.layout();
+      tp.paint(canvas, Offset(rectangle.location.left, rectangle.location.top));
+    }
+  }
+
+  @override
+  bool shouldRepaint(CustomPainter oldDelegate) {
+    return true;
+  }
+}
